@@ -725,21 +725,16 @@ class AutoTintura implements AutoTinturaInstance {
     }
 
     try {
-      // 修正：原逻辑 `!dataUrl.includes('data:')` 恒为 false，属于错误实现。
-      // 正确做法：画一个同源的 data URL 图片（data URL 不会污染 canvas），
-      // 然后尝试 getImageData 读取像素，成功说明“读取像素”能力可用，抛 SecurityError 则说明受限。
+      // putImageData + getImageData 同步验证像素读取能力
       const testCanvas = document.createElement('canvas');
       testCanvas.width = 1;
       testCanvas.height = 1;
       const testCtx = testCanvas.getContext('2d');
       if (testCtx) {
-        // 1x1 透明 GIF 的 data URL，作为同源图片资源绘制（异步加载不影响同步检测结果）
-        const testImage = new Image();
-        testImage.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=';
-        testCtx.drawImage(testImage, 0, 0, 1, 1);
-        // 尝试读取像素：同源 canvas 未被污染时 getImageData 必然成功
-        testCtx.getImageData(0, 0, 1, 1);
-        compatibility.taintedCanvasSupported = true;
+        const testImageData = new ImageData(new Uint8ClampedArray([255, 255, 255, 255]), 1, 1);
+        testCtx.putImageData(testImageData, 0, 0);
+        const readBack = testCtx.getImageData(0, 0, 1, 1);
+        compatibility.taintedCanvasSupported = readBack.data[0] === 255;
       }
     } catch (e) {
       // 捕获 SecurityError 等异常，说明像素读取能力不可用
@@ -876,9 +871,11 @@ class ImageColorExtractor {
     }
 
     // 判断 ImageData（跨环境兜底：通过 data / width / height 属性存在性识别）
+    // 注意：typeof source === 'object' 前置判断是必须的——当 source 为字符串等原始类型时，
+    // 'data' in source 会直接抛出 "Cannot use 'in' operator to search for 'data' in ..." 的 TypeError。
     if (
       (typeof ImageData !== 'undefined' && source instanceof ImageData) ||
-      (!!(source as any) && 'data' in (source as any) && 'width' in (source as any) && 'height' in (source as any))
+      (typeof source === 'object' && source !== null && 'data' in source && 'width' in source && 'height' in source)
     ) {
       return source as ImageData;
     }

@@ -560,11 +560,10 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         testCanvas.height = 1;
         const testCtx = testCanvas.getContext("2d");
         if (testCtx) {
-          const testImage = new Image();
-          testImage.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=";
-          testCtx.drawImage(testImage, 0, 0, 1, 1);
-          testCtx.getImageData(0, 0, 1, 1);
-          compatibility.taintedCanvasSupported = true;
+          const testImageData = new ImageData(new Uint8ClampedArray([255, 255, 255, 255]), 1, 1);
+          testCtx.putImageData(testImageData, 0, 0);
+          const readBack = testCtx.getImageData(0, 0, 1, 1);
+          compatibility.taintedCanvasSupported = readBack.data[0] === 255;
         }
       } catch (e) {
         compatibility.taintedCanvasSupported = false;
@@ -656,7 +655,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
         }
         throw new Error("Cannot get context from canvas");
       }
-      if (typeof ImageData !== "undefined" && source instanceof ImageData || !!source && "data" in source && "width" in source && "height" in source) {
+      if (typeof ImageData !== "undefined" && source instanceof ImageData || typeof source === "object" && source !== null && "data" in source && "width" in source && "height" in source) {
         return source;
       }
       if (typeof source === "string") {
