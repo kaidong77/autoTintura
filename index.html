@@ -439,6 +439,64 @@
             font-size: 0.9rem;
         }
 
+        /* 项目使用说明区块样式 */
+        .usage-guide {
+            margin-top: 20px;
+            padding: 28px;
+            background: var(--card-bg);
+            border: 1px solid var(--card-border);
+            border-radius: 20px;
+        }
+
+        .usage-guide h2 {
+            font-size: 1.4rem;
+            font-weight: 600;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .usage-guide h3 {
+            font-size: 1.05rem;
+            font-weight: 600;
+            margin: 18px 0 10px;
+            color: var(--primary-light);
+        }
+
+        .usage-guide p,
+        .usage-guide li {
+            color: var(--text-secondary);
+            font-size: 0.92rem;
+            line-height: 1.8;
+        }
+
+        .usage-guide ul {
+            padding-left: 20px;
+            margin: 8px 0;
+        }
+
+        .usage-guide code {
+            background: rgba(0, 0, 0, 0.3);
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-family: 'Fira Code', monospace;
+            font-size: 0.85rem;
+            color: var(--primary-light);
+            word-break: break-all;
+            overflow-wrap: anywhere;
+        }
+
+        /* pre 内的 code 保持 pre 的块级代码样式，避免与行内 code 样式叠加 */
+        .usage-guide pre code {
+            background: transparent;
+            padding: 0;
+            border-radius: 0;
+            color: var(--text-secondary);
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
         .stats {
             display: flex;
             gap: 24px;
@@ -552,7 +610,53 @@
                 </div>
             </div>
             <p>AutoTintura - 智能图片背景色分析库</p>
+            <p style="margin-top: 10px;">
+                <a href="https://github.com/kaidong77/autoTintura" target="_blank" rel="noopener noreferrer"
+                   style="color: var(--primary-light); text-decoration: none;">
+                    ⭐ GitHub: https://github.com/kaidong77/autoTintura
+                </a>
+            </p>
         </footer>
+
+        <!-- 项目使用说明 -->
+        <section class="usage-guide">
+            <h2><span>📖</span> 项目使用说明</h2>
+
+            <h3>1. 安装</h3>
+            <p>通过 npm 安装：</p>
+            <pre><code>npm install auto-tintura</code></pre>
+
+            <h3>2. 快速上手</h3>
+            <p>通过 ESM 方式引入库并一键分析图片背景色：</p>
+            <pre><code>import { AutoTintura } from 'auto-tintura';
+
+// 快捷分析图片并返回推荐的背景色（主色 + 纯色背景 + 渐变背景）
+const result = await AutoTintura.getSmartBackground('https://example.com/photo.jpg', {
+  brightnessPreference: 'auto',
+  gradientDirection: 'vertical'
+});
+
+// 将渐变背景应用到页面
+document.body.style.background = result.edgeBackground?.cssValue;
+// 纯色背景
+document.body.style.background = result.solidBackground.cssValue;</code></pre>
+
+            <h3>3. 核心能力</h3>
+            <ul>
+                <li><strong>主色提取</strong>：基于 K-Means 聚类精准提取图片主色调</li>
+                <li><strong>边缘分析</strong>：距离加权采样提取图片四边颜色，支持线性 / 高斯衰减</li>
+                <li><strong>和谐配色</strong>：支持类似色、互补色、三角色、分裂互补色、矩形色等多种色彩和谐算法</li>
+                <li><strong>渐变生成</strong>：支持垂直、水平、四角多方向渐变背景</li>
+                <li><strong>无缝衔接</strong>：默认使用 seamless 策略，背景色尽量贴合图片边缘，降低视觉冲突</li>
+                <li><strong>浏览器兼容检测</strong>：内置 <code>checkBrowserSupport()</code> 检测 Canvas 等能力</li>
+            </ul>
+
+            <h3>4. 详细文档</h3>
+            <p>更多 API 用法、配置项与算法说明，请访问 GitHub 仓库阅读 README：
+                <a href="https://github.com/kaidong77/autoTintura" target="_blank" rel="noopener noreferrer"
+                   style="color: var(--primary-light);">kaidong77/autoTintura</a>
+            </p>
+        </section>
     </div>
 
     <script type="module">
