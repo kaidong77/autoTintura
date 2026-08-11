@@ -220,6 +220,10 @@
             border-radius: 20px;
             padding: 28px;
             transition: all 0.3s ease;
+            /* 修复网格布局中内容过长撑破卡片：允许收缩 + 长内容自动换行 */
+            min-width: 0;
+            overflow-wrap: break-word;
+            word-break: break-word;
         }
 
         .card:hover {
@@ -327,6 +331,18 @@
             font-family: 'Fira Code', monospace;
             font-size: 0.85rem;
             color: var(--primary-light);
+            /* 修复较长的 CSS 颜色值（如 rgb(...)）超出容器导致横向滚动 */
+            word-break: break-all;
+            overflow-wrap: anywhere;
+        }
+
+        /* 修复详细数据 <pre> 中长 JSON / 长文本不换行导致横向溢出页面 */
+        pre {
+            white-space: pre-wrap;
+            word-break: break-word;
+            overflow-wrap: break-word;
+            max-width: 100%;
+            overflow-x: auto;
         }
 
         .edge-colors {

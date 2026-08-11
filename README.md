@@ -10,6 +10,10 @@
 - 🌙 **明暗偏好调整**：支持深色、浅色、自动三种模式
 - 🔄 **浏览器兼容**：支持 Chrome、Firefox、Safari、Edge 等主流浏览器
 
+## 在线预览
+
+您可以在 [GitHub Pages](https://kaidong77.github.io/autoTintura/) 上在线体验本库的功能。
+
 ## 安装
 
 ### NPM
@@ -27,9 +31,6 @@ yarn add auto-tintura
 ```html
 <!-- 通过本地文件引入 -->
 <script src="./dist/index.umd.js"></script>
-
-<!-- 或者通过 CDN (假设已发布) -->
-<!-- <script src="https://unpkg.com/auto-tintura/dist/index.umd.js"></script> -->
 
 <script>
   // 引入后，AutoTintura 会挂载到全局 window 对象上

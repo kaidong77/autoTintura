@@ -1,8 +1,8 @@
 /*
  * @Author: fukaidong fukaidong@aspirecn.com
  * @Date: 2026-05-08 12:30:25
- * @LastEditors: Please set LastEditors
- * @LastEditTime: 2026-05-09
+ * @LastEditors: fukaidong qiji777@yeah.net
+ * @LastEditTime: 2026-08-11
  * @FilePath: \autoTintura\src\index.ts
  * @Description: -
  */
@@ -26,6 +26,8 @@ import type {
   BrightnessPreference,
   ColorTemperature,
   ColorSystemPreference,
+  SmartBackgroundOptions,
+  SmartBackgroundResult,
 } from './types';
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -327,13 +329,18 @@ class AutoTintura implements AutoTinturaInstance {
   }
 
   /**
-   * 快捷分析图片并返回推荐的背景色
-   * 补齐了之前缺失的核心方法
+   * 快捷分析图片并返回推荐的背景色（主色、纯色背景与边缘背景）
+   * 内部使用单个 ImageColorExtractor 一次性解码图片，完成全局主色、
+   * 边缘加权主题色与四边缘色的分析，避免对同一图片重复加载解码。
+   * @param imageSource 图片资源（URL 字符串 / HTMLImageElement / HTMLCanvasElement / ImageData）
+   * @param options 分析与生成选项，参考 SmartBackgroundOptions
+   * @returns 分析结果：包含全局主色信息、推荐纯色背景、可选的边缘背景（渐变或纯色）
+   * @throws 图片加载失败、跨域导致 Canvas 被污染（Tainted Canvas）时抛出错误
    */
   public async getSmartBackground(
-    imageSource: ImageSource, 
-    options: any = {} // 使用 any 简化，内部会解构
-  ): Promise<any> {
+    imageSource: ImageSource,
+    options: SmartBackgroundOptions = {}
+  ): Promise<SmartBackgroundResult> {
     const {
       includeEdgeBackground = true,
       isGradient = true,
@@ -342,41 +349,48 @@ class AutoTintura implements AutoTinturaInstance {
       ...restOptions
     } = options;
 
-    // 1. 提取全局主色（用于 dominantColor 字段）
-    const dominantColorResult = await this.analyze(imageSource);
-    
-    // 2. 提取边缘加权主题色（用于生成更契合背景的纯色背景）
+    // 计算最终生效的最大处理尺寸（用户传入优先，其次取实例配置，最后兜底 1000）
+    const effectiveMaxSize = maxProcessingSize || this.options.maxProcessingSize || 1000;
+
+    // 1. 创建单个提取器并一次性解码分析（单次解码多次分析，避免重复加载图片）
     // 使用较大的 edgeWidth 和 gaussian 权重函数，使边缘颜色影响更平滑地过渡到中心
     const extractorOptions: ImageColorExtractorOptions = {
-      maxProcessingSize: this.options.maxProcessingSize,
+      maxProcessingSize: effectiveMaxSize,
+      // 过滤掉不支持的 'hex' 格式，确保底层提取器只处理它能识别的 rgb/hsl
       colorFormat: this.options.colorFormat === 'hex' ? 'rgb' : this.options.colorFormat as 'rgb' | 'hsl',
-      edgeWidth: Math.max(50, Math.floor((this.options.maxProcessingSize || 1000) * 0.1)), // 图片尺寸的 10% 作为边缘宽度
+      // 图片尺寸的 10% 作为边缘宽度（最小 50 像素）
+      edgeWidth: Math.max(50, Math.floor(effectiveMaxSize * 0.1)),
       weightFunction: 'gaussian',
-      gaussianSigma: 40 // 控制高斯衰减速度，值越大衰减越慢
+      gaussianSigma: 40, // 控制高斯衰减速度，值越大衰减越慢
     };
     const extractor = new ImageColorExtractor(extractorOptions);
-    const weightedThemeColor = await extractor.extractDominantColor(imageSource);
 
-    // 3. 基于加权主题色生成纯色背景
+    // 单次解码：同时得到全局主色、边缘加权主题色与四边缘色
+    const { dominantColor, weightedThemeColor, edgeColors } = await extractor.analyzeImage(imageSource);
+
+    // 2. 基于全局主色构造 dominantColor 字段（不再重复解析图片）
+    const dominantHsl = rgbToHsl(dominantColor.r, dominantColor.g, dominantColor.b);
+    const dominantColorResult: BackgroundColorResult = {
+      dominantColor,
+      hsl: dominantHsl,
+      hex: rgbToHex(dominantColor.r, dominantColor.g, dominantColor.b),
+      confidence: 0.85, // TODO 这里的 confidence 暂时硬编码，后续可根据聚类大小计算
+    };
+
+    // 3. 基于边缘加权主题色生成纯色背景
     // 默认使用 'seamless' 策略和 'original' 和谐类型，以确保背景与边缘无缝衔接
     const solidBackground = this.generateSolidBackground(
       weightedThemeColor,
       restOptions
     );
 
-    const result: any = {
+    const result: SmartBackgroundResult = {
       dominantColor: dominantColorResult,
       solidBackground,
     };
 
-    // 4. (可选) 提取边缘背景（渐变或边缘色）
+    // 4. (可选) 基于边缘色生成边缘背景（渐变或边缘纯色）
     if (includeEdgeBackground) {
-      const extractor = new ImageColorExtractor({
-        maxProcessingSize,
-        edgeWidth: 15,
-      });
-      const edgeColors = await extractor.extractEdgeColors(imageSource);
-
       if (isGradient) {
         result.edgeBackground = this.generateGradient(
           edgeColors,
@@ -384,14 +398,17 @@ class AutoTintura implements AutoTinturaInstance {
           restOptions.colorSystemPreference
         );
       } else {
-        // 如果不是渐变，取四边主色的平均值或其中之一作为纯色背景
+        // 如果不是渐变，取四边主色的平均值作为纯色背景
         const avgR = Math.round((edgeColors.top.r + edgeColors.bottom.r + edgeColors.left.r + edgeColors.right.r) / 4);
         const avgG = Math.round((edgeColors.top.g + edgeColors.bottom.g + edgeColors.left.g + edgeColors.right.g) / 4);
         const avgB = Math.round((edgeColors.top.b + edgeColors.bottom.b + edgeColors.left.b + edgeColors.right.b) / 4);
-        
+
         result.edgeBackground = {
           type: 'solid',
           color: { r: avgR, g: avgG, b: avgB },
+          // 补齐 SolidColorResult 结构要求的字段（对比度按边缘平均色与全局主色计算）
+          contrastWithImage: Math.round(calculateWCAGContrast(dominantColor, { r: avgR, g: avgG, b: avgB }) * 100) / 100,
+          harmonyType: 'original',
           cssValue: `rgb(${avgR}, ${avgG}, ${avgB})`,
         };
       }
@@ -708,17 +725,24 @@ class AutoTintura implements AutoTinturaInstance {
     }
 
     try {
+      // 修正：原逻辑 `!dataUrl.includes('data:')` 恒为 false，属于错误实现。
+      // 正确做法：画一个同源的 data URL 图片（data URL 不会污染 canvas），
+      // 然后尝试 getImageData 读取像素，成功说明“读取像素”能力可用，抛 SecurityError 则说明受限。
       const testCanvas = document.createElement('canvas');
       testCanvas.width = 1;
       testCanvas.height = 1;
       const testCtx = testCanvas.getContext('2d');
       if (testCtx) {
-        testCtx.fillStyle = 'red';
-        testCtx.fillRect(0, 0, 1, 1);
-        const dataUrl = testCanvas.toDataURL();
-        compatibility.taintedCanvasSupported = !dataUrl.includes('data:');
+        // 1x1 透明 GIF 的 data URL，作为同源图片资源绘制（异步加载不影响同步检测结果）
+        const testImage = new Image();
+        testImage.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=';
+        testCtx.drawImage(testImage, 0, 0, 1, 1);
+        // 尝试读取像素：同源 canvas 未被污染时 getImageData 必然成功
+        testCtx.getImageData(0, 0, 1, 1);
+        compatibility.taintedCanvasSupported = true;
       }
     } catch (e) {
+      // 捕获 SecurityError 等异常，说明像素读取能力不可用
       compatibility.taintedCanvasSupported = false;
     }
 
@@ -741,7 +765,21 @@ class AutoTintura implements AutoTinturaInstance {
   }
 }
 
-interface RGBPixel {
+/**
+ * 像素总量上限（模块级常量）
+ * 用于防止极端大图（如亿级像素照片）在缩放前导致内存溢出。
+ * 缩放时保证缩放后的总像素数不超过该值。
+ */
+const MAX_PIXELS = 2000000;
+
+/**
+ * 采样得到的像素点数据结构
+ * @property {number} r - 红色通道值 (0-255)
+ * @property {number} g - 绿色通道值 (0-255)
+ * @property {number} b - 蓝色通道值 (0-255)
+ * @property {number} [weight] - 距离加权采样时的权重值 (0-1)，非加权采样时不存在
+ */
+export interface RGBPixel {
   r: number;
   g: number;
   b: number;
@@ -756,11 +794,17 @@ interface Cluster {
 
 class ImageColorExtractor {
   private options: Required<ImageColorExtractorOptions> & { clearCanvasAfterUse: boolean };
-  private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D | null;
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
   private imageWidth: number = 0;
   private imageHeight: number = 0;
 
+  /**
+   * 构造图像颜色提取器
+   * 注意：构造时不会立即创建 canvas，而是在首次使用时通过 ensureCanvas 延迟创建，
+   * 从而避免在 SSR/Node 等无 DOM 环境下构造即报错。
+   * @param options 提取器配置，参考 ImageColorExtractorOptions
+   */
   constructor(options: ImageColorExtractorOptions & { clearCanvasAfterUse?: boolean } = {}) {
     this.options = {
       edgeWidth: options.edgeWidth || 10,
@@ -768,34 +812,78 @@ class ImageColorExtractor {
       minClusterSize: options.minClusterSize || 5,
       kMeansIterations: options.kMeansIterations || 10,
       maxProcessingSize: options.maxProcessingSize || 1000,
+      // 像素总量上限，默认 2000000（防止极端大图导致内存溢出）
+      maxPixels: options.maxPixels || MAX_PIXELS,
       weightFunction: options.weightFunction || 'linear',
       gaussianSigma: options.gaussianSigma || 30,
       clearCanvasAfterUse: options.clearCanvasAfterUse !== false,
     };
-    this.canvas = document.createElement('canvas');
-    this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
+    // canvas 与 ctx 延迟到 ensureCanvas 中创建，避免 SSR/Node 环境构造即失败
   }
 
+  /**
+   * 确保内部 canvas 与 2D 上下文已创建（延迟初始化）
+   * 所有使用 this.ctx / this.canvas 的方法在访问前都应调用本方法。
+   * @throws 当运行环境无 DOM（document 未定义，如 SSR/Node）时抛出友好错误
+   */
+  private ensureCanvas(): void {
+    // 环境检测：无 DOM 时直接抛出友好错误，便于定位问题
+    if (typeof document === 'undefined') {
+      throw new Error('AutoTintura/ImageColorExtractor 仅支持浏览器环境，当前检测不到 DOM（document 未定义），可能运行在 SSR/Node 环境');
+    }
+    if (!this.canvas) {
+      this.canvas = document.createElement('canvas');
+    }
+    if (!this.ctx) {
+      // willReadFrequently 提示浏览器该 canvas 会被频繁读取像素，优化读取性能
+      this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
+    }
+  }
+
+  /**
+   * 将图片资源统一解析为可绘制的 HTMLImageElement 或 ImageData
+   * 增加了跨环境（SSR/Node）兜底判断：当全局构造器（HTMLImageElement 等）不可用时，
+   * 通过 tagName / 属性存在性等方式识别资源类型。
+   * @param source 图片资源（URL 字符串 / HTMLImageElement / HTMLCanvasElement / ImageData）
+   * @returns 可绘制到 canvas 的图片对象或 ImageData 像素数据
+   * @throws 不支持的资源类型或无法获取 canvas 上下文时抛出错误
+   */
   private async loadImage(source: ImageSource): Promise<HTMLImageElement | ImageData> {
-    if (source instanceof HTMLImageElement) {
-      if (source.complete && source.naturalWidth > 0) {
-        return source;
+    // 判断 HTMLImageElement（跨环境兜底：通过 tagName === 'IMG' 且存在 naturalWidth 属性识别）
+    if (
+      (typeof HTMLImageElement !== 'undefined' && source instanceof HTMLImageElement) ||
+      ((source as any)?.tagName === 'IMG' && 'naturalWidth' in (source as object))
+    ) {
+      const img = source as HTMLImageElement;
+      // 已完整加载的图片直接复用，避免重复请求
+      if (img.complete && img.naturalWidth > 0) {
+        return img;
       }
-      return this.loadImageFromURL(source.src);
+      return this.loadImageFromURL(img.src);
     }
 
-    if (source instanceof HTMLCanvasElement) {
-      const ctx = source.getContext('2d');
+    // 判断 HTMLCanvasElement（跨环境兜底：通过 tagName === 'CANVAS' 且存在 getContext 方法识别）
+    if (
+      (typeof HTMLCanvasElement !== 'undefined' && source instanceof HTMLCanvasElement) ||
+      ((source as any)?.tagName === 'CANVAS' && typeof (source as any).getContext === 'function')
+    ) {
+      const canvasEl = source as HTMLCanvasElement;
+      const ctx = canvasEl.getContext('2d');
       if (ctx) {
-        return ctx.getImageData(0, 0, source.width, source.height);
+        return ctx.getImageData(0, 0, canvasEl.width, canvasEl.height);
       }
       throw new Error('Cannot get context from canvas');
     }
 
-    if (source instanceof ImageData) {
-      return source;
+    // 判断 ImageData（跨环境兜底：通过 data / width / height 属性存在性识别）
+    if (
+      (typeof ImageData !== 'undefined' && source instanceof ImageData) ||
+      (!!(source as any) && 'data' in (source as any) && 'width' in (source as any) && 'height' in (source as any))
+    ) {
+      return source as ImageData;
     }
 
+    // 字符串（图片 URL）走 URL 加载流程
     if (typeof source === 'string') {
       return this.loadImageFromURL(source);
     }
@@ -823,29 +911,91 @@ class ImageColorExtractor {
     });
   }
 
+  /**
+   * 计算图片缩放比例
+   * 规则：scale = min(1, maxProcessingSize/长边, sqrt(MAX_PIXELS/(宽*高)))，
+   * 保证缩放后长边不超过 maxProcessingSize 且总像素数不超过 MAX_PIXELS。
+   * @param srcWidth 源图片宽度
+   * @param srcHeight 源图片高度
+   * @returns 缩放比例 (0-1)，小于 1 表示需要缩小，等于 1 表示无需缩放
+   */
+  private calculateScale(srcWidth: number, srcHeight: number): number {
+    const { maxProcessingSize, maxPixels } = this.options;
+    // 长边不超过 maxProcessingSize 所需的缩放比
+    const scaleBySize = maxProcessingSize / Math.max(srcWidth, srcHeight);
+    // 总像素不超过 maxPixels 所需的缩放比（宽高按同一比例缩放，等比不变形）
+    const scaleByPixels = srcWidth * srcHeight > 0
+      ? Math.sqrt(maxPixels / (srcWidth * srcHeight))
+      : 1;
+    // 取三者最小值：既不允许放大（<= 1），也要同时满足长边与像素总量的双重约束
+    return Math.min(1, scaleBySize, scaleByPixels);
+  }
+
+  /**
+   * 将图片绘制到内部 canvas 上（绘制前按需缩放）
+   * 当源图片长边超过 maxProcessingSize 或总像素超过 MAX_PIXELS 时，
+   * 会等比例缩放后再绘制，同时更新 this.imageWidth / this.imageHeight 为缩放后尺寸。
+   * @param source 待绘制的图片元素或像素数据
+   * @throws canvas 2D 上下文不可用、运行环境无 DOM 时抛出错误
+   */
   private drawImageToCanvas(source: HTMLImageElement | ImageData): void {
-    if (!this.ctx) {
-      throw new Error('Canvas context not available');
+    // 确保 canvas 与 2D 上下文已创建（延迟初始化 + 环境检测）
+    this.ensureCanvas();
+    if (!this.ctx || !this.canvas) {
+      throw new Error('Canvas 2D context not available');
     }
 
     if (source instanceof HTMLImageElement) {
-      this.imageWidth = source.naturalWidth;
-      this.imageHeight = source.naturalHeight;
-      this.canvas.width = this.imageWidth;
-      this.canvas.height = this.imageHeight;
-      this.ctx.drawImage(source, 0, 0);
+      // 计算缩放比并得到缩放后尺寸（长边与像素总量双重保护）
+      const scale = this.calculateScale(source.naturalWidth, source.naturalHeight);
+      const drawWidth = Math.max(1, Math.round(source.naturalWidth * scale));
+      const drawHeight = Math.max(1, Math.round(source.naturalHeight * scale));
+      // 同步更新实例记录的图片尺寸（后续采样依赖）
+      this.imageWidth = drawWidth;
+      this.imageHeight = drawHeight;
+      this.canvas.width = drawWidth;
+      this.canvas.height = drawHeight;
+      // 按缩放后尺寸绘制，超出限制的图片会被等比例缩小
+      this.ctx.drawImage(source, 0, 0, drawWidth, drawHeight);
     } else {
-      // 漏洞修复：直接处理 ImageData，避免 Base64 转换开销
-      this.imageWidth = source.width;
-      this.imageHeight = source.height;
-      this.canvas.width = this.imageWidth;
-      this.canvas.height = this.imageHeight;
-      this.ctx.putImageData(source, 0, 0);
+      // ImageData 分支：putImageData 不支持缩放，先绘制到临时 canvas 再按缩放后尺寸 drawImage 自己
+      const scale = this.calculateScale(source.width, source.height);
+      const drawWidth = Math.max(1, Math.round(source.width * scale));
+      const drawHeight = Math.max(1, Math.round(source.height * scale));
+      this.imageWidth = drawWidth;
+      this.imageHeight = drawHeight;
+      this.canvas.width = drawWidth;
+      this.canvas.height = drawHeight;
+
+      // 无需缩放（尺寸一致）时直接 putImageData，减少一次绘制开销
+      if (source.width === drawWidth && source.height === drawHeight) {
+        this.ctx.putImageData(source, 0, 0);
+      } else {
+        // 需要缩放：先 putImageData 到临时 canvas，再 drawImage 按缩放尺寸绘制
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = source.width;
+        tempCanvas.height = source.height;
+        const tempCtx = tempCanvas.getContext('2d');
+        if (!tempCtx) {
+          throw new Error('Canvas 2D context not available');
+        }
+        tempCtx.putImageData(source, 0, 0);
+        this.ctx.drawImage(tempCanvas, 0, 0, drawWidth, drawHeight);
+      }
     }
   }
 
+  /**
+   * 清理内部 canvas，释放内存（仅在 clearCanvasAfterUse 开启时执行）
+   * @throws 运行环境无 DOM 时抛出友好错误
+   */
   private clearCanvas(): void {
-    if (this.ctx && this.options.clearCanvasAfterUse) {
+    // 确保 canvas 与 2D 上下文已创建（canvas 可能为 null，如从未绘制过图片）
+    this.ensureCanvas();
+    if (!this.ctx || !this.canvas) {
+      return;
+    }
+    if (this.options.clearCanvasAfterUse) {
       this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
       this.canvas.width = 0;
       this.canvas.height = 0;
@@ -870,21 +1020,78 @@ class ImageColorExtractor {
   }
 
   /**
-   * 采样边缘像素，仅读取必要区域并应用加权采样
-   * @param edge 边缘类型
+   * 从 ImageData 中采样指定边缘区域的像素（应用距离加权）
+   * 与 sampleEdgePixels 共用同一套距离加权逻辑，供整图切片与 canvas 区域读取两种场景复用。
+   * @param imageData 像素数据源（可为整图，也可为某区域的切片数据）
+   * @param sx 采样区域左上角 x 坐标（相对 imageData 原点）
+   * @param sy 采样区域左上角 y 坐标（相对 imageData 原点）
+   * @param sw 采样区域宽度
+   * @param sh 采样区域高度
+   * @param edge 边缘类型，决定距离的计算方向（top 自上而下 / bottom 自下而上等）
    * @returns 加权后的像素列表
    */
+  private sampleEdgeRegion(
+    imageData: ImageData,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    edge: 'top' | 'bottom' | 'left' | 'right'
+  ): RGBPixel[] {
+    const data = imageData.data;
+    const fullWidth = imageData.width;
+    const pixels: RGBPixel[] = [];
+
+    // 遍历采样区域内的每个像素
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        // 计算相对整图数据的像素索引（RGBA 4 通道）
+        const idx = ((sy + y) * fullWidth + (sx + x)) * 4;
+        const a = data[idx + 3];
+
+        // 过滤透明像素 (Alpha < 128)
+        if (a < 128) continue;
+
+        // 计算到对应边缘的距离（相对采样区域）
+        let distance = 0;
+        switch (edge) {
+          case 'top': distance = y; break;
+          case 'bottom': distance = sh - 1 - y; break;
+          case 'left': distance = x; break;
+          case 'right': distance = sw - 1 - x; break;
+        }
+
+        const weight = this.calculateWeight(distance);
+
+        pixels.push({
+          r: data[idx],
+          g: data[idx + 1],
+          b: data[idx + 2],
+          weight: weight,
+        });
+      }
+    }
+
+    return pixels;
+  }
+
+  /**
+   * 采样边缘像素，仅读取必要区域并应用加权采样
+   * @param edge 边缘类型（top / bottom / left / right）
+   * @returns 加权后的像素列表
+   * @throws canvas 2D 上下文不可用、运行环境无 DOM 时抛出错误
+   */
   private sampleEdgePixels(edge: 'top' | 'bottom' | 'left' | 'right'): RGBPixel[] {
+    // 确保 canvas 与 2D 上下文已创建
+    this.ensureCanvas();
     if (!this.ctx) {
       throw new Error('Canvas context not available');
     }
 
     const { edgeWidth } = this.options;
-    const pixels: RGBPixel[] = [];
-    
+
+    // 计算对应边缘的采样区域（仅读取必要区域，减少 getImageData 的开销）
     let sx = 0, sy = 0, sw = this.imageWidth, sh = this.imageHeight;
-    
-    // 优化：仅读取对应的边缘区域，减少 getImageData 的开销
     switch (edge) {
       case 'top':
         sh = Math.min(edgeWidth, this.imageHeight);
@@ -903,42 +1110,15 @@ class ImageColorExtractor {
     }
 
     try {
+      // 读取对应边缘区域的像素数据
       const imageData = this.ctx.getImageData(sx, sy, sw, sh);
-      const data = imageData.data;
-
-      for (let y = 0; y < sh; y++) {
-        for (let x = 0; x < sw; x++) {
-          const idx = (y * sw + x) * 4;
-          const a = data[idx + 3];
-          
-          // 漏洞修复：过滤透明像素 (Alpha < 128)
-          if (a < 128) continue;
-
-          // 计算到最近边缘的距离
-          let distance = 0;
-          switch (edge) {
-            case 'top': distance = y; break;
-            case 'bottom': distance = sh - 1 - y; break;
-            case 'left': distance = x; break;
-            case 'right': distance = sw - 1 - x; break;
-          }
-
-          const weight = this.calculateWeight(distance);
-          
-          pixels.push({
-            r: data[idx],
-            g: data[idx + 1],
-            b: data[idx + 2],
-            weight: weight
-          });
-        }
-      }
+      // 复用统一的边缘区域采样逻辑（切片数据相对自身坐标为 0,0 起点）
+      return this.sampleEdgeRegion(imageData, 0, 0, sw, sh, edge);
     } catch (e) {
-      // 漏洞修复：处理 Tainted Canvas 报错
+      // 处理 Tainted Canvas 报错
       console.warn('***sampleEdgePixels 获取像素数据失败，可能是跨域导致', e);
+      return [];
     }
-
-    return pixels;
   }
 
   private kMeansClustering(pixels: RGBPixel[], k: number = 3): Cluster[] {
@@ -1019,11 +1199,19 @@ class ImageColorExtractor {
     return centroids;
   }
 
+  /**
+   * 计算两个颜色的平方欧氏距离（RGB 空间）
+   * 使用 x*x 代替 Math.pow(x, 2)，避免函数调用开销，性能更优。
+   * @param c1 第一个颜色
+   * @param c2 第二个颜色
+   * @returns 平方距离值（比较大小时无需开方）
+   */
   private colorDistance(c1: RGBPixel, c2: RGBPixel): number {
     // 使用平方距离提高性能，比较大小时不需要开方
-    return Math.pow(c1.r - c2.r, 2) +
-           Math.pow(c1.g - c2.g, 2) +
-           Math.pow(c1.b - c2.b, 2);
+    const dr = c1.r - c2.r;
+    const dg = c1.g - c2.g;
+    const db = c1.b - c2.b;
+    return dr * dr + dg * dg + db * db;
   }
 
   /**
@@ -1064,14 +1252,15 @@ class ImageColorExtractor {
    * 提取边缘加权后的主题色
    * 该颜色比全局主色更倾向于边缘，适合作为背景色的生成基准
    * @param imageSource 图片资源
+   * @returns 边缘加权主题色 RGB 值
+   * @throws 图片加载失败、跨域污染 canvas 时抛出错误
    */
   public async extractThemeColorWithEdgeWeight(imageSource: ImageSource): Promise<RGB> {
-    const img = await this.loadImage(imageSource);
-    this.drawImageToCanvas(img);
-
+    // 单次解码图片（内部完成加载与缩放绘制）
+    const imageData = await this.decodeToImageData(imageSource);
     try {
-      const pixels = this.sampleWeightedAllPixels();
-      // 使用 5 个聚类中心提取加权主题色
+      // 使用边缘加权采样（weighted=true）+ 5 个聚类中心提取加权主题色
+      const pixels = this.samplePixels(imageData, true);
       const clusters = this.kMeansClustering(pixels, 5);
       return this.getDominantColorFromClusters(clusters);
     } finally {
@@ -1079,9 +1268,17 @@ class ImageColorExtractor {
     }
   }
 
+  /**
+   * 提取图片四边缘的主色（top / bottom / left / right）
+   * 内部单次解码图片后，按四个边缘区域采样（保留原 sampleEdgePixels 的
+   * canvas 区域读取与加权逻辑），每个区域使用 3 个聚类中心取最大簇质心。
+   * @param imageSource 图片资源
+   * @returns 四个边缘的主色 RGB 值
+   * @throws 图片加载失败、跨域污染 canvas 时抛出错误
+   */
   public async extractEdgeColors(imageSource: ImageSource): Promise<EdgeColors> {
-    const img = await this.loadImage(imageSource);
-    this.drawImageToCanvas(img);
+    // 单次解码图片（内部完成加载与缩放绘制，确保 canvas 上已绘制缩放后的图片）
+    await this.decodeToImageData(imageSource);
 
     const edges: ('top' | 'bottom' | 'left' | 'right')[] = ['top', 'bottom', 'left', 'right'];
     const edgeColors: EdgeColors = {
@@ -1092,6 +1289,7 @@ class ImageColorExtractor {
     };
 
     try {
+      // 保留原有 sampleEdgePixels 逻辑：从 canvas 上按边缘区域读取并加权采样
       for (const edge of edges) {
         const pixels = this.sampleEdgePixels(edge);
         const clusters = this.kMeansClustering(pixels, 3);
@@ -1104,101 +1302,167 @@ class ImageColorExtractor {
     return edgeColors;
   }
 
+  /**
+   * 提取图片全局主色（K-Means 聚类最大簇质心）
+   * @param imageSource 图片资源
+   * @returns 全局主色 RGB 值
+   * @throws 图片加载失败、跨域污染 canvas 时抛出错误
+   */
   public async extractDominantColor(imageSource: ImageSource): Promise<RGB> {
-    const img = await this.loadImage(imageSource);
-    this.drawImageToCanvas(img);
-
-    // 根据配置决定是否使用边缘加权采样
-    const pixels = this.options.weightFunction ? this.sampleWeightedAllPixels() : this.sampleAllPixels();
-    const clusters = this.kMeansClustering(pixels, 5);
-
-    return this.getDominantColorFromClusters(clusters);
+    // 单次解码图片（内部完成加载与缩放绘制）
+    const imageData = await this.decodeToImageData(imageSource);
+    try {
+      // 根据配置决定是否使用边缘加权采样（weightFunction 合并后恒有值，默认 'linear'）
+      const weighted = !!this.options.weightFunction;
+      const pixels = this.samplePixels(imageData, weighted);
+      const clusters = this.kMeansClustering(pixels, 5);
+      return this.getDominantColorFromClusters(clusters);
+    } finally {
+      this.clearCanvas();
+    }
   }
 
   /**
-   * 采样全图像素并应用边缘加权
-   * @returns 加权后的全图像素列表
+   * 统一的全图像素采样方法（合并原 sampleAllPixels 与 sampleWeightedAllPixels）
+   * 遍历像素时过滤透明像素与极端黑白色；weighted 为 true 时计算到最近边缘的
+   * 距离并应用权重函数保存 weight，否则不保存 weight。
+   * @param imageData 整图像素数据（使用其自身 width/height，缩放后应与实例记录一致）
+   * @param weighted 是否进行边缘距离加权采样
+   * @returns 采样后的像素列表
    */
-  private sampleWeightedAllPixels(): RGBPixel[] {
-    if (!this.ctx) {
-      throw new Error('Canvas context not available');
-    }
-
+  private samplePixels(imageData: ImageData, weighted: boolean): RGBPixel[] {
+    // 优先使用 imageData 自身尺寸，缩放后应与 this.imageWidth/Height 一致，用自身更稳妥
+    const { width, height } = imageData;
+    const data = imageData.data;
     const pixels: RGBPixel[] = [];
 
-    try {
-      const imageData = this.ctx.getImageData(0, 0, this.imageWidth, this.imageHeight);
-      const data = imageData.data;
+    // 动态计算采样步长，确保处理效率（约 1 万个采样点）
+    const step = Math.max(1, Math.floor((width * height) / 10000));
 
-      // 动态计算采样步长，确保处理效率
-      const step = Math.max(1, Math.floor((this.imageWidth * this.imageHeight) / 10000));
+    for (let y = 0; y < height; y += step) {
+      for (let x = 0; x < width; x += step) {
+        const idx = (y * width + x) * 4;
+        const a = data[idx + 3];
 
-      for (let y = 0; y < this.imageHeight; y += step) {
-        for (let x = 0; x < this.imageWidth; x += step) {
-          const idx = (y * this.imageWidth + x) * 4;
-          const a = data[idx + 3];
+        // 过滤透明像素 (Alpha < 128)
+        if (a < 128) continue;
 
-          // 过滤透明像素
-          if (a < 128) continue;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
 
-          const r = data[idx];
-          const g = data[idx + 1];
-          const b = data[idx + 2];
+        // 过滤极端黑白色（背景干扰）
+        if (r < 10 && g < 10 && b < 10) continue;
+        if (r > 245 && g > 245 && b > 245) continue;
 
-          // 过滤极端黑白色
-          if (r < 10 && g < 10 && b < 10) continue;
-          if (r > 245 && g > 245 && b > 245) continue;
-
-          // 计算像素点到最近边缘的距离
-          // distance = min(x, y, width - 1 - x, height - 1 - y)
-          const distToEdge = Math.min(x, y, this.imageWidth - 1 - x, this.imageHeight - 1 - y);
-          
+        if (weighted) {
+          // 计算像素点到最近边缘的距离: min(x, y, width-1-x, height-1-y)
+          const distToEdge = Math.min(x, y, width - 1 - x, height - 1 - y);
           // 应用权重函数
           const weight = this.calculateWeight(distToEdge);
-
           pixels.push({ r, g, b, weight });
+        } else {
+          pixels.push({ r, g, b });
         }
       }
-    } catch (e) {
-      console.warn('***sampleWeightedAllPixels 获取像素数据失败', e);
     }
 
     return pixels;
   }
 
-  private sampleAllPixels(): RGBPixel[] {
+  /**
+   * 解码图片为 ImageData 像素数据（单次加载与绘制）
+   * 内部流程：loadImage → drawImageToCanvas（含缩放与像素上限保护）→ getImageData，
+   * 并同步更新 this.imageWidth / this.imageHeight（drawImageToCanvas 已更新）。
+   * @param source 图片资源
+   * @returns 整图的像素数据
+   * @throws 运行环境无 DOM、图片加载失败、跨域污染 canvas（Tainted Canvas）时抛出友好错误
+   */
+  private async decodeToImageData(source: ImageSource): Promise<ImageData> {
+    // 1. 加载图片（含跨环境类型识别）
+    const img = await this.loadImage(source);
+    // 2. 绘制到 canvas（含按需缩放与像素上限保护）
+    this.drawImageToCanvas(img);
+    // 3. 确保 canvas 与 2D 上下文可用
+    this.ensureCanvas();
     if (!this.ctx) {
-      throw new Error('Canvas context not available');
+      throw new Error('Canvas 2D context not available');
     }
-
-    const pixels: RGBPixel[] = [];
-
     try {
+      // 4. 读取整图像素数据
       const imageData = this.ctx.getImageData(0, 0, this.imageWidth, this.imageHeight);
-      const data = imageData.data;
-
-      const step = Math.max(1, Math.floor((this.imageWidth * this.imageHeight) / 10000));
-
-      for (let i = 0; i < data.length; i += 4 * step) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        const a = data[i + 3];
-
-        // 漏洞修复：过滤透明像素
-        if (a < 128) continue;
-
-        // 漏洞修复：过滤极端黑白色（背景干扰）
-        if (r < 10 && g < 10 && b < 10) continue;
-        if (r > 245 && g > 245 && b > 245) continue;
-
-        pixels.push({ r, g, b });
-      }
+      return imageData;
     } catch (e) {
-      console.warn('***sampleAllPixels 获取像素数据失败', e);
+      // 捕获 Tainted Canvas（跨域污染）异常并抛出友好错误，不打印冗余堆栈
+      console.error('***decodeToImageData 获取像素数据失败，可能是跨域导致 Canvas 被污染');
+      throw new Error('无法读取图片像素数据，可能是图片跨域导致 Canvas 被污染（Tainted Canvas）。请确保图片服务器支持 CORS 或使用同源图片。');
     }
+  }
 
-    return pixels;
+  /**
+   * 获取图片像素数据用于外部分析
+   * 内部单次解码图片后基于统一采样逻辑直接采样，不重复走 drawImageToCanvas。
+   * @param source 图片资源
+   * @param mode 采样模式：'full' 表示全局非加权采样，'edge-weighted' 表示边缘距离加权采样
+   * @returns 采样后的像素列表（加权模式带 weight 属性）
+   * @throws 图片加载失败、跨域污染 canvas 时抛出错误
+   */
+  public async getPixelsForAnalysis(source: ImageSource, mode: 'full' | 'edge-weighted'): Promise<RGBPixel[]> {
+    // 单次解码得到整图像素数据
+    const imageData = await this.decodeToImageData(source);
+    try {
+      // 复用统一采样逻辑：mode 为 'edge-weighted' 时启用加权采样
+      return this.samplePixels(imageData, mode === 'edge-weighted');
+    } finally {
+      this.clearCanvas();
+    }
+  }
+
+  /**
+   * 单次解码并完成全部颜色分析（全局主色 / 边缘加权主题色 / 四边缘色）
+   * 基于同一份像素数据分别计算，避免对同一图片重复加载解码。
+   * @param imageSource 图片资源
+   * @returns 分析结果：全局主色、边缘加权主题色与四边缘色
+   * @throws 图片加载失败、跨域污染 canvas 时抛出错误
+   */
+  public async analyzeImage(imageSource: ImageSource): Promise<{ dominantColor: RGB; weightedThemeColor: RGB; edgeColors: EdgeColors }> {
+    // 单次解码得到整图像素数据
+    const imageData = await this.decodeToImageData(imageSource);
+    try {
+      // 1. 全局主色：全局非加权采样 + kMeans(5) 取最大簇质心
+      const fullPixels = this.samplePixels(imageData, false);
+      const fullClusters = this.kMeansClustering(fullPixels, 5);
+      const dominantColor = this.getDominantColorFromClusters(fullClusters);
+
+      // 2. 边缘加权主色：全局加权采样 + kMeans(5) 取最大簇质心
+      const weightedPixels = this.samplePixels(imageData, true);
+      const weightedClusters = this.kMeansClustering(weightedPixels, 5);
+      const weightedThemeColor = this.getDominantColorFromClusters(weightedClusters);
+
+      // 3. 四边缘色：对整图 data 按 top/bottom/left/right 四个区域切片采样，
+      //    每个区域 kMeans(3) 取最大簇质心
+      const { edgeWidth } = this.options;
+      const width = imageData.width;
+      const height = imageData.height;
+      const edgeColors: EdgeColors = {
+        top: this.getDominantColorFromClusters(this.kMeansClustering(
+          this.sampleEdgeRegion(imageData, 0, 0, width, Math.min(edgeWidth, height), 'top'), 3
+        )),
+        bottom: this.getDominantColorFromClusters(this.kMeansClustering(
+          this.sampleEdgeRegion(imageData, 0, Math.max(0, height - edgeWidth), width, height - Math.max(0, height - edgeWidth), 'bottom'), 3
+        )),
+        left: this.getDominantColorFromClusters(this.kMeansClustering(
+          this.sampleEdgeRegion(imageData, 0, 0, Math.min(edgeWidth, width), height, 'left'), 3
+        )),
+        right: this.getDominantColorFromClusters(this.kMeansClustering(
+          this.sampleEdgeRegion(imageData, Math.max(0, width - edgeWidth), 0, width - Math.max(0, width - edgeWidth), height, 'right'), 3
+        )),
+      };
+
+      return { dominantColor, weightedThemeColor, edgeColors };
+    } finally {
+      this.clearCanvas();
+    }
   }
 
   public static rgbToHsl = rgbToHsl;

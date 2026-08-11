@@ -2,7 +2,7 @@
  * @Author: fukaidong 
  * @Date: 2026-05-08 12:30:09
  * @LastEditors: fukaidong qiji777@yeah.net
- * @LastEditTime: 2026-05-08
+ * @LastEditTime: 2026-08-11
  * @FilePath: \autoTintura\src\types.ts
  * @Description: 定义颜色相关的类型
  */
@@ -106,6 +106,8 @@ export interface ImageColorExtractorOptions {
   kMeansIterations?: number;
   /** 图片处理的最大尺寸（长边），超过此尺寸将自动缩放，默认为 1000 */
   maxProcessingSize?: number;
+  /** 像素总量上限，用于防止极端大图导致内存溢出，默认为 2000000 */
+  maxPixels?: number;
   /** 权重函数类型，用于边缘颜色提取时的距离加权采样 */
   weightFunction?: WeightFunctionType;
   /** 高斯衰减的 sigma 参数，控制衰减速度，默认为 30 */
